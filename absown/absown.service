@@ -1,13 +1,30 @@
-#absown.service
+# /etc/systemd/system/absown.service
+#
+# Long-running recursive watcher for managed /library/books trees.
+# The script deliberately does not perform a startup permission sweep.
+
 [Unit]
-Description=Changes the permissions of new files placed into /library/books/ directories (i.e., those managed by audiobookshelf) such that permissions and ownership will be set correctly based on existing "own" script
-Requires=
+Description=Protect ownership and permissions in managed book libraries
+After=local-fs.target
+RequiresMountsFor=/library/books
+StartLimitIntervalSec=0
 
 [Service]
-Type=oneshot
-# Set ExecStart to location of mpdigore.sh script, e.g., /usr/local/sbin/mpdignore.sh
-ExecStart=/usr/local/sbin/absown.sh -l
+Type=simple
+User=root
+Group=root
+ExecStart=/usr/local/sbin/absown.sh
+Restart=on-failure
+RestartSec=10s
+
+# Keep logs in the journal. The script emits concise event/failure messages.
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=absown
+
+# The watcher needs filesystem access and permission to chown/chmod managed
+# files. Do not enable ProtectSystem/ProtectHome or a restrictive filesystem
+# namespace here without explicitly allowing the managed mount and paths.
 
 [Install]
-Also=absown.path
-
+WantedBy=multi-user.target
