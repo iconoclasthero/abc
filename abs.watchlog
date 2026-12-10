@@ -59,7 +59,7 @@ done
 echo "${bold}abs log path: $abs_logpath$tput0"
 
 
- [[ ! -f "$abs_logpath" || ! "$abs_server" || ! "$abs_token" ]] &&
+ [[ ! -f "$abs_logpath" && ! -d "$abs_logdir" ]] || [[ ! "$abs_server" || ! "$abs_token" ]] &&
     echo "Check ~/.config/abc.conf" &&
     exit 1
 

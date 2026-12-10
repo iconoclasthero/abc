@@ -1,6 +1,7 @@
 #!/bin/bash
 #curl "https://abs.example.com/api/libraries/lib_c1u6t4p45c35rf0nzd/search?q=Terry%20Goodkind" \
 #  -H "Authorization: Bearer exJhbGciOiJI6IkpXVCJ9.eyJ1c2Vyi5NDEyODc4fQ.ZraBFohS4Tg39NszY"
+[[ -f /usr/local/bin/editscript ]] && . /usr/local/bin/editscript
 
 source ~/.config/abc.conf
 shopt -s nullglob extglob dotglob
@@ -9,11 +10,6 @@ tput0="$(tput sgr0)"
 red="$(tput setaf 1)"
 redbold="${red}${bold}"
 abs_user="4493e7cd-5d8a-4443-b8b2-7d1fd2e6de99"
-
-editscript(){
-  local scriptpath script path swp; scriptpath=$(realpath "$0" 2>/dev/null); script="${scriptpath##*/}"; path="${scriptpath%/*}"; swp="$path/.$script.swp"; [[ ! -e "$swp" ]] && printf "\n\n%s\n\n" "$swp" && (/usr/bin/nano "$scriptpath") && exit; printf "\n%s is already being edited.\n%s exists; try fg or look in another window.\n" "$scriptpath" "$swp"; exit ;}
-
-pause(){ read -rp "$*" ; }
 
 percent_encode() {
     jq -rn --arg str "$1" '$str | @uri'
@@ -127,8 +123,6 @@ gettitles(){
 
 
 [[ ! "$1" ]] && printf '\nPlease provide some motherfuckin'\'' search terms! exit (1)\n\n' && exit 1
-
-[[ "$1" == @(edit|e|-e) ]] && editscript
 
 delimiter=$'\001'
 [[ "$1" = '-U' ]] && uuid_exit="true" && shift
