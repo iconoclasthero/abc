@@ -13,7 +13,7 @@ StartLimitIntervalSec=0
 Type=simple
 User=root
 Group=root
-ExecStart=/usr/local/sbin/absown.sh
+ExecStart=/usr/local/sbin/absown
 Restart=on-failure
 RestartSec=10s
 
