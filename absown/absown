@@ -46,6 +46,12 @@ die() {
 # users; see the README installation instructions.
 source "$CONFIG_FILE" || die "could not load configuration: $CONFIG_FILE"
 
+# Process accumulated inotify events at a fixed interval. The local config may
+# override this default; use a positive integer number of seconds.
+: "${DELAY:=2}"
+[[ "$DELAY" =~ ^[1-9][0-9]*$ ]] ||
+    die "DELAY must be a positive integer number of seconds"
+
 [[ "${DEBUG:-false}" == true || "${DEBUG:-false}" == false ]] ||
     die "DEBUG must be true or false"
 
@@ -270,7 +276,7 @@ log "watching ${#VALID_ROOTS[@]} library roots"
 debug "configuration loaded from $CONFIG_FILE"
 
 # ---------------------------------------------------------------------------
-# inotify event loop
+# Batched inotify event processing
 # ---------------------------------------------------------------------------
 
 # CREATE       new entry
@@ -279,30 +285,89 @@ debug "configuration loaded from $CONFIG_FILE"
 # MOVED_TO     moved-in files/directories
 # ATTRIB       ownership or mode changes made by other processes
 #
-# Our own chown/chmod operations can generate ATTRIB events. This is safe:
-# the next check sees the desired state and makes no further change.
+# Events are accumulated for DELAY seconds, then each distinct path is
+# processed once. Event names are merged per path so CREATE/MOVED_TO on a
+# directory still triggers a bounded recursive scan. Sorting makes processing
+# order deterministic. NUL delimiters preserve unusual pathname characters.
 #
-# NUL delimiters preserve spaces, tabs, and newlines in pathnames.
+# inotifywait remains the event producer. While a batch is being processed,
+# events accumulate in the kernel queue and are drained immediately afterward.
+# Q_OVERFLOW is fatal: silently dropping events would leave permissions
+# unreconciled, and this service deliberately does not perform startup sweeps.
 
 EVENTS="create,close_write,modify,moved_to,attrib"
+declare -A PENDING=()
 
-while IFS= read -r -d '' path && IFS= read -r -d '' event_names; do
-    if [[ ",$event_names," == *",Q_OVERFLOW,"* ]]; then
-        die "inotify event queue overflow; restarting watcher (no full sweep)"
+process_pending() {
+    local path event_names
+    local -a sorted_paths=()
+
+    (("${#PENDING[@]}" > 0)) || return 0
+
+    mapfile -d '' -t sorted_paths < <(
+        printf '%s\\0' "${!PENDING[@]}" | sort -z
+    )
+
+    for path in "${sorted_paths[@]}"; do
+        event_names="${PENDING["$path"]}"
+        unset 'PENDING[$path]'
+
+        debug "processing batched inotify event: $event_names; path: $path"
+
+        if [[ -d "$path" && ! -L "$path" ]]; then
+            if [[ "$event_names" == *",CREATE,"* ||
+                  "$event_names" == *",MOVED_TO,"* ]]; then
+                protect_tree "$path"
+            else
+                protect_directory "$path"
+            fi
+        else
+            protect_file "$path"
+        fi
+    done
+}
+
+batch_started=$SECONDS
+
+while true; do
+    remaining=$((DELAY - (SECONDS - batch_started)))
+
+    if (( remaining <= 0 )); then
+        process_pending
+        batch_started=$SECONDS
+        remaining=$DELAY
     fi
 
-    [[ -n "$path" ]] || continue
-    debug "inotify event: $event_names; path: $path"
+    if IFS= read -r -t "$remaining" -d '' path; then
+        IFS= read -r -d '' event_names || break
 
-    if [[ -d "$path" && ! -L "$path" ]]; then
-        if [[ ",$event_names," == *",CREATE,"* ||
-              ",$event_names," == *",MOVED_TO,"* ]]; then
-            protect_tree "$path"
+        if [[ ",$event_names," == *",Q_OVERFLOW,"* ]]; then
+            die "inotify event queue overflow; restarting watcher (no full sweep)"
+        fi
+
+        [[ -n "$path" ]] || continue
+        debug "queued inotify event: $event_names; path: $path"
+
+        if [[ -n "${PENDING["$path"]+present}" ]]; then
+            PENDING["$path"]+="$event_names,"
         else
-            protect_directory "$path"
+            PENDING["$path"]=",$event_names,"
+        fi
+
+        if (( SECONDS - batch_started >= DELAY )); then
+            process_pending
+            batch_started=$SECONDS
         fi
     else
-        protect_file "$path"
+        read_status=$?
+        if (( read_status > 128 )); then
+            # read timed out: the collection interval has elapsed.
+            process_pending
+            batch_started=$SECONDS
+        else
+            # EOF: inotifywait exited.
+            break
+        fi
     fi
 done < <(
     "$INOTIFYWAIT" \
