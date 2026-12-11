@@ -331,6 +331,7 @@ batch_started=$SECONDS
 
 while true; do
     remaining=$((DELAY - (SECONDS - batch_started)))
+    path=''
 
     if (( remaining <= 0 )); then
         process_pending
