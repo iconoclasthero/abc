@@ -339,35 +339,45 @@ while true; do
     fi
 
     if IFS= read -r -t "$remaining" -d '' path; then
-        IFS= read -r -d '' event_names || break
-
-        if [[ ",$event_names," == *",Q_OVERFLOW,"* ]]; then
-            die "inotify event queue overflow; restarting watcher (no full sweep)"
-        fi
-
-        [[ -n "$path" ]] || continue
-        debug "queued inotify event: $event_names; path: $path"
-
-        if [[ -n "${PENDING["$path"]+present}" ]]; then
-            PENDING["$path"]+="$event_names,"
-        else
-            PENDING["$path"]=",$event_names,"
-        fi
-
-        if (( SECONDS - batch_started >= DELAY )); then
-            process_pending
-            batch_started=$SECONDS
-        fi
+        :
     else
         read_status=$?
         if (( read_status > 128 )); then
-            # read timed out: the collection interval has elapsed.
-            process_pending
-            batch_started=$SECONDS
+            if [[ -n "$path" ]]; then
+                # A timeout can leave a partial pathname in the variable.
+                # Finish that NUL-delimited field before processing a batch.
+                IFS= read -r -d '' path_tail || break
+                path+="$path_tail"
+            else
+                # No partial record: the collection interval has elapsed.
+                process_pending
+                batch_started=$SECONDS
+                continue
+            fi
         else
             # EOF: inotifywait exited.
             break
         fi
+    fi
+
+    IFS= read -r -d '' event_names || break
+
+    if [[ ",$event_names," == *",Q_OVERFLOW,"* ]]; then
+        die "inotify event queue overflow; restarting watcher (no full sweep)"
+    fi
+
+    [[ -n "$path" ]] || continue
+    debug "queued inotify event: $event_names; path: $path"
+
+    if [[ -n "${PENDING["$path"]+present}" ]]; then
+        PENDING["$path"]+="$event_names,"
+    else
+        PENDING["$path"]=",$event_names,"
+    fi
+
+    if (( SECONDS - batch_started >= DELAY )); then
+        process_pending
+        batch_started=$SECONDS
     fi
 done < <(
     "$INOTIFYWAIT" \
