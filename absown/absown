@@ -305,7 +305,7 @@ process_pending() {
     (("${#PENDING[@]}" > 0)) || return 0
 
     mapfile -d '' -t sorted_paths < <(
-        printf '%s\\0' "${!PENDING[@]}" | sort -z
+        printf '%s\0' "${!PENDING[@]}" | sort -z
     )
 
     for path in "${sorted_paths[@]}"; do
