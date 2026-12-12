@@ -45,7 +45,6 @@ for name in GENERAL_OWNER GENERAL_GROUP METADATA_OWNER METADATA_GROUP \
     [[ -n "${!name}" ]] || die "$name is empty or unset"
 done
 
-(("${#SETGID_ROOTS[@]}" > 0)) || die "SETGID_ROOTS is empty"
 (("${#PROTECTED_EXTENSIONS[@]}" > 0)) || die "PROTECTED_EXTENSIONS is empty"
 
 for name in GENERAL_DIRECTORY_MODE SETGID_DIRECTORY_MODE GENERAL_FILE_MODE METADATA_MODE; do
@@ -60,13 +59,12 @@ METADATA_UID="$(id -u "$METADATA_OWNER" 2>/dev/null)" || die "user '$METADATA_OW
 METADATA_GID="$(getent group "$METADATA_GROUP" | cut -d: -f3)"
 [[ -n "$METADATA_GID" ]] || die "group '$METADATA_GROUP' does not exist"
 
+# For this one-shot scan, the explicitly supplied target is the setgid
+# root. Do not consult SETGID_ROOTS: the operator chooses exactly which
+# library to reconcile on each invocation.
 is_under_setgid_root() {
-    local path="$1" root
-    for root in "${SETGID_ROOTS[@]}"; do
-        root="$(realpath -m -- "$root")"
-        [[ "$path" == "$root" || "$path" == "$root/"* ]] && return 0
-    done
-    return 1
+    local path="$1"
+    [[ "$path" == "$TARGET" || "$path" == "$TARGET/"* ]]
 }
 
 extension_is_protected() {
