@@ -1,0 +1,176 @@
+#!/usr/bin/bash
+#
+# absown-scan - one-shot ownership and permission reconciliation
+#
+# Usage:
+#   absown-scan DIRECTORY
+#
+# Uses the policy in /etc/absown/absown.conf, but deliberately ignores
+# WATCH_ROOTS: the directory to scan must be supplied explicitly.
+#
+# This is a bounded, recursive sweep of the supplied directory only. It does
+# not install inotify watches and does not change the absown service.
+#
+# Run as root.
+
+set -o pipefail
+shopt -s nullglob
+
+CONFIG_FILE="/etc/absown/absown.conf"
+
+log() {
+    printf '%s absown-scan: %s\n' "$(date '+%F %T')" "$*"
+}
+
+die() {
+    log "ERROR: $*"
+    exit 1
+}
+
+[[ $EUID -eq 0 ]] || die "must run as root"
+[[ -r "$CONFIG_FILE" ]] || die "configuration file not readable: $CONFIG_FILE"
+
+# This is a root-sourced Bash config. Keep it writable only by trusted users.
+source "$CONFIG_FILE" || die "could not load configuration: $CONFIG_FILE"
+
+[[ $# -eq 1 ]] || die "usage: absown-scan DIRECTORY"
+
+TARGET="$1"
+[[ -d "$TARGET" && ! -L "$TARGET" ]] || die "target must be an existing directory, not a symlink: $TARGET"
+TARGET="$(realpath -e -- "$TARGET")" || die "cannot resolve target directory"
+
+for name in GENERAL_OWNER GENERAL_GROUP METADATA_OWNER METADATA_GROUP \
+            GENERAL_DIRECTORY_MODE SETGID_DIRECTORY_MODE GENERAL_FILE_MODE \
+            METADATA_NAME METADATA_MODE; do
+    [[ -n "${!name}" ]] || die "$name is empty or unset"
+done
+
+(("${#SETGID_ROOTS[@]}" > 0)) || die "SETGID_ROOTS is empty"
+(("${#PROTECTED_EXTENSIONS[@]}" > 0)) || die "PROTECTED_EXTENSIONS is empty"
+
+for name in GENERAL_DIRECTORY_MODE SETGID_DIRECTORY_MODE GENERAL_FILE_MODE METADATA_MODE; do
+    [[ "${!name}" =~ ^[0-7]{3,4}$ ]] || die "$name has invalid octal mode: ${!name}"
+done
+
+GENERAL_UID="$(id -u "$GENERAL_OWNER" 2>/dev/null)" || die "user '$GENERAL_OWNER' does not exist"
+GENERAL_GID="$(getent group "$GENERAL_GROUP" | cut -d: -f3)"
+[[ -n "$GENERAL_GID" ]] || die "group '$GENERAL_GROUP' does not exist"
+
+METADATA_UID="$(id -u "$METADATA_OWNER" 2>/dev/null)" || die "user '$METADATA_OWNER' does not exist"
+METADATA_GID="$(getent group "$METADATA_GROUP" | cut -d: -f3)"
+[[ -n "$METADATA_GID" ]] || die "group '$METADATA_GROUP' does not exist"
+
+is_under_setgid_root() {
+    local path="$1" root
+    for root in "${SETGID_ROOTS[@]}"; do
+        root="$(realpath -m -- "$root")"
+        [[ "$path" == "$root" || "$path" == "$root/"* ]] && return 0
+    done
+    return 1
+}
+
+extension_is_protected() {
+    local filename="${1##*/}"
+    local extension wanted
+
+    [[ "$filename" == *.* && "$filename" != *. ]] || return 1
+    extension="${filename##*.}"
+    extension="${extension,,}"
+
+    for wanted in "${PROTECTED_EXTENSIONS[@]}"; do
+        [[ "$extension" == "${wanted,,}" ]] && return 0
+    done
+    return 1
+}
+
+set_owner_if_needed() {
+    local path="$1" wanted_uid="$2" wanted_gid="$3" current
+
+    current="$(stat -c '%u:%g' -- "$path" 2>/dev/null)" || {
+        log "WARNING: cannot stat ownership: $path"
+        return 1
+    }
+
+    [[ "$current" == "$wanted_uid:$wanted_gid" ]] && return 0
+
+    if chown "$wanted_uid:$wanted_gid" -- "$path"; then
+        log "ownership: $path ($current -> $wanted_uid:$wanted_gid)"
+    else
+        log "WARNING: chown failed: $path"
+        return 1
+    fi
+}
+
+set_mode_if_needed() {
+    local path="$1" wanted_mode="$2" current
+
+    current="$(stat -c '%a' -- "$path" 2>/dev/null)" || {
+        log "WARNING: cannot stat mode: $path"
+        return 1
+    }
+
+    [[ "$current" == "$wanted_mode" ]] && return 0
+
+    if chmod "$wanted_mode" -- "$path"; then
+        log "mode: $path ($current -> $wanted_mode)"
+    else
+        log "WARNING: chmod failed: $path (wanted $wanted_mode)"
+        return 1
+    fi
+}
+
+protect_directory() {
+    local path="$1" mode="$GENERAL_DIRECTORY_MODE"
+
+    [[ -d "$path" && ! -L "$path" ]] || return 0
+    is_under_setgid_root "$path" && mode="$SETGID_DIRECTORY_MODE"
+
+    set_owner_if_needed "$path" "$GENERAL_UID" "$GENERAL_GID" || true
+    set_mode_if_needed "$path" "$mode" || true
+}
+
+protect_file() {
+    local path="$1" filename="${1##*/}"
+    local wanted_uid wanted_gid wanted_mode
+
+    # Never follow symlinks or alter special files.
+    [[ -f "$path" && ! -L "$path" ]] || return 0
+
+    if [[ "${filename,,}" == "${METADATA_NAME,,}" ]]; then
+        wanted_uid="$METADATA_UID"
+        wanted_gid="$METADATA_GID"
+        wanted_mode="$METADATA_MODE"
+    elif extension_is_protected "$path"; then
+        wanted_uid="$GENERAL_UID"
+        wanted_gid="$GENERAL_GID"
+        wanted_mode="$GENERAL_FILE_MODE"
+    else
+        return 0
+    fi
+
+    set_owner_if_needed "$path" "$wanted_uid" "$wanted_gid" || true
+    set_mode_if_needed "$path" "$wanted_mode" || true
+}
+
+protect_path() {
+    local path="$1"
+
+    if [[ -d "$path" && ! -L "$path" ]]; then
+        protect_directory "$path"
+    elif [[ -f "$path" && ! -L "$path" ]]; then
+        protect_file "$path"
+    fi
+}
+
+log "scanning explicit target: $TARGET"
+log "WATCH_ROOTS is not consulted; configured SETGID_ROOTS still determines directory mode"
+
+if ! find "$TARGET" -print0 |
+    while IFS= read -r -d '' path; do
+        protect_path "$path"
+    done
+then
+    die "recursive scan failed: $TARGET"
+fi
+
+log "scan complete: $TARGET"
