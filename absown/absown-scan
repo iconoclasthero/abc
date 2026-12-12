@@ -3,7 +3,7 @@
 # absown-scan - one-shot ownership and permission reconciliation
 #
 # Usage:
-#   absown-scan DIRECTORY
+#   absown-scan [--dry-run] DIRECTORY
 #
 # Uses the policy in /etc/absown/absown.conf, but deliberately ignores
 # WATCH_ROOTS: the directory to scan must be supplied explicitly.
@@ -17,6 +17,7 @@ set -o pipefail
 shopt -s nullglob
 
 CONFIG_FILE="/etc/absown/absown.conf"
+DRY_RUN=false
 
 log() {
     printf '%s absown-scan: %s\n' "$(date '+%F %T')" "$*"
@@ -33,7 +34,12 @@ die() {
 # This is a root-sourced Bash config. Keep it writable only by trusted users.
 source "$CONFIG_FILE" || die "could not load configuration: $CONFIG_FILE"
 
-[[ $# -eq 1 ]] || die "usage: absown-scan DIRECTORY"
+if [[ "${1:-}" == "--dry-run" || "${1:-}" == "-n" ]]; then
+    DRY_RUN=true
+    shift
+fi
+
+[[ $# -eq 1 ]] || die "usage: absown-scan [--dry-run] DIRECTORY"
 
 TARGET="$1"
 [[ -d "$TARGET" && ! -L "$TARGET" ]] || die "target must be an existing directory, not a symlink: $TARGET"
@@ -91,7 +97,9 @@ set_owner_if_needed() {
 
     [[ "$current" == "$wanted_uid:$wanted_gid" ]] && return 0
 
-    if chown "$wanted_uid:$wanted_gid" -- "$path"; then
+    if [[ "$DRY_RUN" == true ]]; then
+        log "DRY RUN ownership: $path ($current -> $wanted_uid:$wanted_gid)"
+    elif chown "$wanted_uid:$wanted_gid" -- "$path"; then
         log "ownership: $path ($current -> $wanted_uid:$wanted_gid)"
     else
         log "WARNING: chown failed: $path"
@@ -109,7 +117,9 @@ set_mode_if_needed() {
 
     [[ "$current" == "$wanted_mode" ]] && return 0
 
-    if chmod "$wanted_mode" -- "$path"; then
+    if [[ "$DRY_RUN" == true ]]; then
+        log "DRY RUN mode: $path ($current -> $wanted_mode)"
+    elif chmod "$wanted_mode" -- "$path"; then
         log "mode: $path ($current -> $wanted_mode)"
     else
         log "WARNING: chmod failed: $path (wanted $wanted_mode)"
@@ -161,7 +171,10 @@ protect_path() {
 }
 
 log "scanning explicit target: $TARGET"
-log "WATCH_ROOTS is not consulted; configured SETGID_ROOTS still determines directory mode"
+if [[ "$DRY_RUN" == true ]]; then
+    log "DRY RUN: no ownership or permission changes will be made"
+fi
+log "WATCH_ROOTS and SETGID_ROOTS are not consulted; target is treated as the setgid root"
 
 if ! find "$TARGET" -print0 |
     while IFS= read -r -d '' path; do
@@ -171,4 +184,8 @@ then
     die "recursive scan failed: $TARGET"
 fi
 
-log "scan complete: $TARGET"
+if [[ "$DRY_RUN" == true ]]; then
+    log "dry run complete: $TARGET"
+else
+    log "scan complete: $TARGET"
+fi
